@@ -130,12 +130,70 @@ def main():
     rk = openpyxl.load_workbook(out)['01 REKAP ABSEN']
     assert rk['AH3'].value == '=AH4'
 
+    # longer than a month: day columns grow, the totals and KET block moves right
+    for ndays in (45, 75):
+        check_long_period(f, tpl, out, ndays)
+
     try:
         parse.read_entries(b'Hari,Tanggal\n1,2\n')
         raise AssertionError('expected CsvError')
     except parse.CsvError:
         pass
     print('all rule tests passed')
+
+
+def check_long_period(f, tpl, out, ndays):
+    from openpyxl.utils import get_column_letter as L
+    start = dt.date(2026, 3, 2)
+    rs = []
+    for i in range(ndays):                      # T-1 works every day; 8 h, Sundays become L
+        d = start + dt.timedelta(i)
+        rs += [row(*A, 'In', f'{d} 08:00:00', 'Kantor'), row(*A, 'Out', f'{d} 16:00:00')]
+    rs += [row(*B, 'In', f'{start} 08:00:00', 'Lokasi Proyek'), row(*B, 'Out', f'{start} 12:00:00')]
+    write_csv(f, rs)
+    an = json.loads(api.load(f))
+    assert an['period']['ndays'] == ndays, an['period']
+    last = start + dt.timedelta(ndays - 1)
+    s = json.loads(api.convert(tpl, out, json.dumps({
+        'manual': [{'code': 'T-2', 'date': str(last), 'status': 'C', 'note': ''}],
+        'people': {'T-1': {'ket': 'catatan'}}})))
+    sundays = sum((start + dt.timedelta(i)).weekday() == 6 for i in range(ndays))
+    assert s['totals']['full'] == ndays - sundays and s['totals']['lembur'] == sundays, s['totals']
+    assert s['totals']['half'] == 1 and s['totals']['cuti'] == 1, s['totals']
+
+    wb = openpyxl.load_workbook(out)
+    md, rk = wb['MASTER DATA'], wb['01 REKAP ABSEN']
+    rk_last, rk_t = 3 + ndays, 5 + ndays                       # REKAP: last day column, HADIR column
+    md_n = max(42, ndays); md_t = 6 + md_n + 1                 # MASTER DATA: HADIR column
+    where = f'({ndays} days)'
+    # REKAP header: every day has its date formulas, then the moved TOTAL / HADIR / KET headers
+    for c in range(4, rk_last + 1):
+        assert rk.cell(3, c).value == f'={L(c)}4', (where, L(c), rk.cell(3, c).value)
+        assert rk.cell(4, c).value == f"='MASTER DATA'!{L(c + 2)}5", (where, L(c))
+    assert rk.cell(3, rk_t).value == 'TOTAL' and rk.cell(4, rk_t).value == 'HADIR', where
+    assert rk.cell(4, rk_t + 6).value == 'TANPA BERITA' and rk.cell(3, rk_t + 7).value == 'KET', where
+    merged = {str(m) for m in rk.merged_cells.ranges}
+    assert f'{L(rk_t)}3:{L(rk_t + 6)}3' in merged and f'{L(rk_t + 7)}3:{L(rk_t + 7)}5' in merged, (where, merged)
+    # MASTER DATA header: dates run to the end, the totals and KET headers moved too
+    assert md.cell(4, 5 + ndays).value.date() == last, where
+    assert md.cell(4, md_t).value == 'HADIR' and md.cell(4, md_t + 7).value == 'KET', where
+    # person rows: REKAP formulas span every day and point at the moved MASTER DATA cells
+    p = next(r for r in range(7, rk.max_row + 1) if rk.cell(r, 2).value == "='MASTER DATA'!B7")
+    assert rk.cell(p, rk_last).value == f"=IF('MASTER DATA'!{L(5 + ndays)}11=\"\",\"\",'MASTER DATA'!{L(5 + ndays)}11)", where
+    assert rk.cell(p, rk_t).value == f'=SUMIF(D{p}:{L(rk_last)}{p},1)+SUMIF(D{p}:{L(rk_last)}{p},0.5)', where
+    assert rk.cell(p, rk_t + 7).value == f"=IF('MASTER DATA'!{L(md_t + 7)}7=\"\",\"\",'MASTER DATA'!{L(md_t + 7)}7)", where
+    assert md.cell(7, md_t).value == f'=SUMIF(F11:{L(5 + ndays)}11,1)+SUMIF(F11:{L(5 + ndays)}11,0.5)', where
+    assert md.cell(7, md_t + 7).value == 'catatan', where
+    assert f'{L(md_t)}7:{L(md_t)}11' in {str(m) for m in md.merged_cells.ranges}, where
+    # every status Python counted sits inside the range the formulas add up
+    statuses = [md.cell(11, c).value for c in range(6, 6 + md_n)]
+    assert sum(v == 1 for v in statuses[:ndays]) == ndays - sundays and all(v is None for v in statuses[ndays:]), where
+    # status colours cover the new columns
+    cf = ' '.join(str(x.sqref) for x in rk.conditional_formatting)
+    assert f'D7:{L(rk_last)}' in cf and f'D5:{L(rk_last)}5' in cf, (where, cf)
+    assert any(str(x.sqref).startswith(f'F7:{L(5 + md_n)}') for x in md.conditional_formatting), where
+    # the signature block still sits under the table, dated with the period end
+    assert any(str(rk.cell(r, 4).value or '').endswith(build.id_date(last)) for r in range(p, rk.max_row + 1)), where
 
 
 if __name__ == '__main__':

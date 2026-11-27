@@ -1,7 +1,7 @@
 /* Timesheet Converter: drop the Jibble CSV, click Export. The conversion is Python (py/*.py) in worker.js. */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const TEMPLATE_URL = 'template/format-timesheet-clean.xlsx';
 const MON = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const MON_SHORT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -63,7 +63,6 @@ async function useFile(f) {
     const res = await rpc('load', { csv: await f.arrayBuffer() });
     if (my !== seq) return;
     A = JSON.parse(res);
-    if (A.period.ndays > 31) throw new Error('This file covers more than 31 days. Export one month from Jibble.');
     $('info').innerHTML = `${esc(fmt(A.period.start))} &ndash; ${esc(fmt(A.period.end))}`;
     $('export').disabled = false;
   } catch (e) {
